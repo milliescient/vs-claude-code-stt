@@ -55,6 +55,7 @@ def transcribe(audio: np.ndarray, language: str = "en") -> str:
 
 # Matches "over" at end of text to trigger submit
 SUBMIT_PATTERN = re.compile(r'[\s,.]*(over)[\s.!,]*$', re.IGNORECASE)
+AUTO_SUBMIT = os.environ.get("STT_AUTO_SUBMIT", "0") == "1"
 
 def inject_text(text: str):
     """Send text injection commands to the extension via stdout."""
@@ -63,12 +64,11 @@ def inject_text(text: str):
 
     if should_submit:
         text = text[:match.start()].rstrip(" ,.")
-        print(f"STT: Submit triggered, text: \"{text}\"")
 
     if text:
         print(f"STT_TYPE: {text}")
 
-    if should_submit:
+    if should_submit or AUTO_SUBMIT:
         print("STT_ENTER")
 
 

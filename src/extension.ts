@@ -5,6 +5,7 @@ import { ChildProcess, spawn, exec, execSync } from 'child_process';
 let sttProcess: ChildProcess | null = null;
 let statusBarItem: vscode.StatusBarItem;
 let outputChannel: vscode.OutputChannel;
+let cmdQueue: Promise<void> = Promise.resolve();
 
 export function activate(context: vscode.ExtensionContext) {
     outputChannel = vscode.window.createOutputChannel('STT');
@@ -66,6 +67,7 @@ function startSTT(context: vscode.ExtensionContext) {
     const config = vscode.workspace.getConfiguration('vscode-stt');
     const whisperModel = config.get<string>('whisperModel') || 'base';
     const language = config.get<string>('language') || 'en';
+    const autoSubmit = config.get<boolean>('autoSubmit') || false;
 
     const pythonPath = getPythonPath();
 
@@ -81,8 +83,6 @@ function startSTT(context: vscode.ExtensionContext) {
 
     const scriptPath = path.join(context.extensionPath, 'stt.py');
 
-    outputChannel.appendLine(`Starting STT: ${pythonPath} ${scriptPath} (model: ${whisperModel})`);
-    outputChannel.show(true);
 
     // Set sttProcess IMMEDIATELY to block re-entry
     const proc = spawn(pythonPath, ['-u', scriptPath], {
@@ -91,6 +91,7 @@ function startSTT(context: vscode.ExtensionContext) {
             PYTHONUNBUFFERED: '1',
             WHISPER_MODEL: whisperModel,
             STT_LANGUAGE: language,
+            STT_AUTO_SUBMIT: autoSubmit ? '1' : '0',
         }
     });
     sttProcess = proc;
@@ -105,20 +106,14 @@ function startSTT(context: vscode.ExtensionContext) {
             if (line.startsWith('STT_TYPE: ')) {
                 const payload = line.slice('STT_TYPE: '.length);
                 const escaped = payload.replace(/'/g, "'\\''");
-                focusClaudeAndRun(() => {
-                    exec(`xdotool type --delay 10 ' ${escaped}'`);
-                });
+                queueCmd(() => focusClaudeAndRun(() => execAsync(`xdotool type --delay 10 '${escaped}'`)));
                 continue;
             }
             if (line.trim() === 'STT_ENTER') {
-                focusClaudeAndRun(() => {
-                    exec('xdotool key Return');
-                });
+                queueCmd(() => focusClaudeAndRun(() => execAsync('xdotool key Return')));
                 continue;
             }
         }
-
-        outputChannel.append(text);
 
         if (!ready && text.includes('Listening')) {
             ready = true;
@@ -127,11 +122,13 @@ function startSTT(context: vscode.ExtensionContext) {
     });
 
     proc.stderr?.on('data', (data) => {
-        outputChannel.append(data.toString());
+        const msg = data.toString();
+        if (msg.toLowerCase().includes('error')) {
+            outputChannel.append(msg);
+        }
     });
 
-    proc.on('close', (code) => {
-        outputChannel.appendLine(`STT process exited with code ${code}`);
+    proc.on('close', (_code) => {
         if (sttProcess === proc) {
             sttProcess = null;
             updateStatusBar('off');
@@ -140,7 +137,6 @@ function startSTT(context: vscode.ExtensionContext) {
 
     proc.on('error', (err) => {
         outputChannel.appendLine(`STT error: ${err.message}`);
-        vscode.window.showErrorMessage(`STT failed: ${err.message}`);
         if (sttProcess === proc) {
             sttProcess = null;
             updateStatusBar('off');
@@ -153,18 +149,26 @@ function stopSTT() {
         sttProcess.kill('SIGTERM');
         sttProcess = null;
         updateStatusBar('off');
-        vscode.window.showInformationMessage('STT: Stopped');
     }
 }
 
-// Focus Claude Code's sidebar input, then run callback
-function focusClaudeAndRun(callback: () => void) {
-    vscode.commands.executeCommand('claude-vscode.focus').then(callback, () => {
+function execAsync(cmd: string): Promise<void> {
+    return new Promise((resolve) => {
+        exec(cmd, () => resolve());
+    });
+}
+
+function queueCmd(fn: () => Promise<void>) {
+    cmdQueue = cmdQueue.then(fn, fn);
+}
+
+// Focus Claude Code's sidebar input, then run the command
+function focusClaudeAndRun(cmd: () => Promise<void>): Promise<void> {
+    return Promise.resolve(vscode.commands.executeCommand('claude-vscode.focus')).then(cmd, () => {
         // EDH fallback: find main VS Code window via xdotool
-        exec(
-            `bash -c 'for w in $(xdotool search --class code 2>/dev/null); do xdotool getwindowname "$w" 2>/dev/null | grep -qv "Extension Development Host" && xdotool windowactivate --sync "$w" 2>/dev/null && break; done'`,
-            () => callback()
-        );
+        return execAsync(
+            `bash -c 'for w in $(xdotool search --class code 2>/dev/null); do xdotool getwindowname "$w" 2>/dev/null | grep -qv "Extension Development Host" && xdotool windowactivate --sync "$w" 2>/dev/null && break; done'`
+        ).then(cmd);
     });
 }
 
