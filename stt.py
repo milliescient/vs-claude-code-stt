@@ -8,6 +8,7 @@ import os
 import re
 import sys
 import signal
+from collections import deque
 
 import numpy as np
 import sounddevice as sd
@@ -18,6 +19,8 @@ from faster_whisper import WhisperModel
 SAMPLE_RATE = 16000
 CHUNK_DURATION = 512 / 16000  # 32ms chunks (Silero VAD requires exactly 512 samples at 16kHz)
 MIN_SPEECH_DURATION = 0.5  # minimum speech length in seconds
+PRE_BUFFER_DURATION = 0.3  # seconds of audio to keep before VAD triggers speech start
+MIN_SILENCE_MS = 600  # ms of silence required before speech end is triggered
 
 # Whisper model size: tiny, base, small, medium, large-v3
 MODEL_SIZE = os.environ.get("WHISPER_MODEL", "base")
@@ -36,7 +39,7 @@ model, utils = torch.hub.load(
     onnx=False
 )
 (get_speech_timestamps, save_audio, read_audio, VADIterator, collect_chunks) = utils
-vad_iterator = VADIterator(model, sampling_rate=SAMPLE_RATE)
+vad_iterator = VADIterator(model, sampling_rate=SAMPLE_RATE, min_silence_duration_ms=MIN_SILENCE_MS)
 print("STT: Silero VAD loaded")
 
 
@@ -66,7 +69,7 @@ def inject_text(text: str):
         text = text[:match.start()].rstrip(" ,.")
 
     if text:
-        print(f"STT_TYPE: {text}")
+        print(f"STT_TYPE: {text} ")
 
     if should_submit or AUTO_SUBMIT:
         print("STT_ENTER")
@@ -79,6 +82,8 @@ def main():
     print("STT: Listening... (Ctrl+C to stop)", flush=True)
 
     # Audio state
+    pre_buffer_len = int(PRE_BUFFER_DURATION / CHUNK_DURATION)
+    pre_buffer = deque(maxlen=pre_buffer_len)  # rolling buffer of recent chunks
     audio_buffer = []
     is_speaking = False
     speech_chunks = 0
@@ -100,12 +105,17 @@ def main():
         if speech_dict and 'start' in speech_dict:
             is_speaking = True
             speech_chunks = 0
-            audio_buffer = []
+            # Seed buffer with pre-buffer so we don't lose the beginning of speech
+            audio_buffer = list(pre_buffer)
+            pre_buffer.clear()
             print("\nSTT: Speech started")
 
         if is_speaking:
             audio_buffer.append(chunk)
             speech_chunks += 1
+        else:
+            # Keep a rolling window of recent audio for when speech starts
+            pre_buffer.append(chunk)
 
         if speech_dict and 'end' in speech_dict:
             is_speaking = False
