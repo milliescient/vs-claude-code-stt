@@ -7,6 +7,7 @@ let statusBarItem: vscode.StatusBarItem;
 let outputChannel: vscode.OutputChannel;
 let cmdQueue: Promise<void> = Promise.resolve();
 let textBuffer: string[] = [];
+let claudeFocused = false;
 
 export function activate(context: vscode.ExtensionContext) {
     outputChannel = vscode.window.createOutputChannel('STT');
@@ -27,6 +28,14 @@ export function activate(context: vscode.ExtensionContext) {
         }
     });
     context.subscriptions.push(toggleCmd);
+
+    // Focus Claude Code command
+    const focusCmd = vscode.commands.registerCommand('vscode-stt.focusClaude', async () => {
+        if (!await focusClaudeEditorTab()) {
+            await vscode.commands.executeCommand('claude-vscode.focus');
+        }
+    });
+    context.subscriptions.push(focusCmd);
 
     // Clean up on deactivate
     context.subscriptions.push({
@@ -69,6 +78,8 @@ function startSTT(context: vscode.ExtensionContext) {
     const whisperModel = config.get<string>('whisperModel') || 'base';
     const language = config.get<string>('language') || 'en';
     const autoSubmit = config.get<boolean>('autoSubmit') || false;
+    const submitPhrase = config.get<string>('submitPhrase') || 'over';
+    const liveType = config.get<boolean>('liveType') || false;
 
     const pythonPath = getPythonPath();
 
@@ -95,6 +106,7 @@ function startSTT(context: vscode.ExtensionContext) {
             WHISPER_MODEL: whisperModel,
             STT_LANGUAGE: language,
             STT_AUTO_SUBMIT: autoSubmit ? '1' : '0',
+            STT_SUBMIT_PHRASE: submitPhrase,
         }
     });
     sttProcess = proc;
@@ -108,11 +120,14 @@ function startSTT(context: vscode.ExtensionContext) {
             if (line.startsWith('STT_TYPE: ')) {
                 const payload = line.slice('STT_TYPE: '.length);
                 textBuffer.push(payload);
+                if (liveType) {
+                    queueCmd(() => typeFragment(payload));
+                }
                 updateStatusBar('buffering');
                 continue;
             }
             if (line.trim() === 'STT_ENTER') {
-                queueCmd(() => flushBuffer());
+                queueCmd(() => liveType ? submitInput() : flushBuffer());
                 continue;
             }
         }
@@ -165,6 +180,11 @@ function queueCmd(fn: () => Promise<void>) {
     cmdQueue = cmdQueue.then(fn, fn);
 }
 
+function getSubmitKey(): string {
+    const claudeConfig = vscode.workspace.getConfiguration('claudeCode');
+    return claudeConfig.get<boolean>('useCtrlEnterToSend') ? 'ctrl+Return' : 'Return';
+}
+
 // Flush buffered text into Claude Code: focus + xdotool type + Enter
 async function flushBuffer(): Promise<void> {
     if (textBuffer.length === 0) return;
@@ -176,14 +196,36 @@ async function flushBuffer(): Promise<void> {
     if (!await focusClaudeEditorTab()) {
         await vscode.commands.executeCommand('claude-vscode.focus');
     }
-    await new Promise(r => setTimeout(r, 500));
+    await new Promise(r => setTimeout(r, 150));
 
-    // Type text and submit
     const escaped = fullText.replace(/'/g, "'\\''");
     await execAsync(`xdotool type --delay 10 '${escaped}'`);
     await new Promise(r => setTimeout(r, 50));
-    await execAsync('xdotool key Return');
+    await execAsync(`xdotool key ${getSubmitKey()}`);
 
+    claudeFocused = false;
+    updateStatusBar('listening');
+}
+
+// Type a single fragment into the focused Claude Code input (liveType mode)
+async function typeFragment(fragment: string): Promise<void> {
+    if (!claudeFocused) {
+        if (!await focusClaudeEditorTab()) {
+            await vscode.commands.executeCommand('claude-vscode.focus');
+        }
+        await new Promise(r => setTimeout(r, 150));
+        claudeFocused = true;
+    }
+    const escaped = fragment.replace(/'/g, "'\\''");
+    await execAsync(`xdotool type --delay 10 '${escaped}'`);
+}
+
+// Submit already-typed input by pressing Enter (liveType mode)
+async function submitInput(): Promise<void> {
+    textBuffer = [];
+    await new Promise(r => setTimeout(r, 50));
+    await execAsync(`xdotool key ${getSubmitKey()}`);
+    claudeFocused = false;
     updateStatusBar('listening');
 }
 

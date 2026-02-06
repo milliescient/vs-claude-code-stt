@@ -19,18 +19,15 @@ from faster_whisper import WhisperModel
 SAMPLE_RATE = 16000
 CHUNK_DURATION = 512 / 16000  # 32ms chunks (Silero VAD requires exactly 512 samples at 16kHz)
 MIN_SPEECH_DURATION = 0.5  # minimum speech length in seconds
-PRE_BUFFER_DURATION = 0.3  # seconds of audio to keep before VAD triggers speech start
+PRE_BUFFER_DURATION = 0.75  # seconds of audio to keep before VAD triggers speech start
 MIN_SILENCE_MS = 2000  # ms of silence required before speech end is triggered
 
 # Whisper model size: tiny, base, small, medium, large-v3
 MODEL_SIZE = os.environ.get("WHISPER_MODEL", "base")
 
-print(f"STT: Loading Whisper model '{MODEL_SIZE}'...")
 whisper_model = WhisperModel(MODEL_SIZE, device="auto", compute_type="auto")
-print("STT: Whisper model loaded")
 
 # Load Silero VAD
-print("STT: Loading Silero VAD...")
 torch.set_num_threads(1)
 model, utils = torch.hub.load(
     repo_or_dir='snakers4/silero-vad',
@@ -40,11 +37,14 @@ model, utils = torch.hub.load(
 )
 (get_speech_timestamps, save_audio, read_audio, VADIterator, collect_chunks) = utils
 vad_iterator = VADIterator(model, sampling_rate=SAMPLE_RATE, min_silence_duration_ms=MIN_SILENCE_MS)
-print("STT: Silero VAD loaded")
 
 
 def transcribe(audio: np.ndarray, language: str = "en") -> str:
     """Transcribe audio using local Whisper."""
+    # Prepend 0.5s of silence so Whisper doesn't drop the first word
+    pad = np.zeros(int(SAMPLE_RATE * 0.5), dtype=np.float32)
+    audio = np.concatenate([pad, audio])
+
     segments, info = whisper_model.transcribe(
         audio,
         language=language,
@@ -56,8 +56,8 @@ def transcribe(audio: np.ndarray, language: str = "en") -> str:
     return text.strip()
 
 
-# Matches "over" at end of text to trigger submit
-SUBMIT_PATTERN = re.compile(r'[\s,.]*(over)[\s.!,]*$', re.IGNORECASE)
+SUBMIT_PHRASE = os.environ.get("STT_SUBMIT_PHRASE", "over")
+SUBMIT_PATTERN = re.compile(r'[\s,.]*(' + re.escape(SUBMIT_PHRASE) + r')[\s.!,?]*$', re.IGNORECASE)
 AUTO_SUBMIT = os.environ.get("STT_AUTO_SUBMIT", "0") == "1"
 
 def inject_text(text: str):
@@ -78,8 +78,7 @@ def inject_text(text: str):
 def main():
     language = os.environ.get("STT_LANGUAGE", "en")
 
-    print(f"STT: Ready (language={language})")
-    print("STT: Listening... (Ctrl+C to stop)", flush=True)
+    print("Listening", flush=True)
 
     # Audio state
     pre_buffer_len = int(PRE_BUFFER_DURATION / CHUNK_DURATION)
@@ -108,7 +107,6 @@ def main():
             # Seed buffer with pre-buffer so we don't lose the beginning of speech
             audio_buffer = list(pre_buffer)
             pre_buffer.clear()
-            print("\nSTT: Speech started")
 
         if is_speaking:
             audio_buffer.append(chunk)
@@ -122,26 +120,19 @@ def main():
             vad_iterator.reset_states()
 
             if speech_chunks >= min_speech_chunks:
-                print("\nSTT: Speech ended, transcribing...")
                 audio = np.concatenate(audio_buffer)
                 try:
                     text = transcribe(audio, language)
                     if text:
-                        print(f"STT: \"{text}\"")
                         inject_text(text)
-                    else:
-                        print("STT: Empty transcription")
                 except Exception as e:
                     print(f"STT: Error: {e}", file=sys.stderr)
-            else:
-                print("\nSTT: Too short, discarding")
 
             audio_buffer = []
             speech_chunks = 0
 
     # Handle Ctrl+C gracefully
     def signal_handler(sig, frame):
-        print("\nSTT: Stopping...")
         sys.exit(0)
 
     signal.signal(signal.SIGINT, signal_handler)

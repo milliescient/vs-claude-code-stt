@@ -15,6 +15,10 @@
       {
         "command": "vscode-stt.toggle",
         "title": "STT: Toggle Listening"
+      },
+      {
+        "command": "vscode-stt.focusClaude",
+        "title": "STT: Focus Claude Code"
       }
     ],
     "configuration": {
@@ -36,6 +40,16 @@
           "default": "en",
           "description": "Language code for transcription (e.g., en, es, fr)"
         },
+        "vscode-stt.liveType": {
+          "type": "boolean",
+          "default": true,
+          "description": "Type each speech fragment into Claude Code as it arrives (steals focus). When off, text is buffered and typed only on submit."
+        },
+        "vscode-stt.submitPhrase": {
+          "type": "string",
+          "default": "over",
+          "description": "Speech ending in this phrase will trigger submission"
+        },
         "vscode-stt.pythonPath": {
           "type": "string",
           "default": "python3",
@@ -46,8 +60,13 @@
     "keybindings": [
       {
         "command": "vscode-stt.toggle",
-        "key": "ctrl+shift+;",
-        "mac": "cmd+shift+;"
+        "key": "ctrl+;",
+        "mac": "cmd+;"
+      },
+      {
+        "command": "vscode-stt.focusClaude",
+        "key": "ctrl+'",
+        "mac": "cmd+'"
       }
     ]
   },
