@@ -15,21 +15,32 @@ sudo apt install xdotool libportaudio2
 ## Installation
 
 ```bash
-# Install Python deps
+# Install Python dependencies
 pip install -r requirements.txt
 
-# Build extension
+# Build and package the extension
 npm install
 npm run compile
+npx @vscode/vsce package --allow-missing-repository
+
+# Install the .vsix into VS Code
+code --install-extension vscode-stt-0.1.0.vsix
 ```
+
+Alternatively, symlink the project into your extensions folder for development:
+
+```bash
+ln -s "$(pwd)" ~/.vscode/extensions/vscode-stt
+```
+
+Then reload VS Code (`Ctrl+Shift+P` > "Reload Window") after each `npm run compile`.
 
 ## Usage
 
-1. Press **F5** to launch Extension Development Host
-2. Press `Ctrl+;` to start listening (or click **STT** in the status bar)
-3. Speak naturally — speech is buffered as you talk
-4. Say **"over"** at the end of your message to submit it to Claude Code
-5. Press `Ctrl+;` again to stop listening
+1. Press `Ctrl+;` to start listening (or click **STT** in the status bar)
+2. Speak naturally — speech is buffered as you talk
+3. Say **"over"** at the end of your message to submit it to Claude Code
+4. Press `Ctrl+;` again to stop listening
 
 ## Keybindings
 
