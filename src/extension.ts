@@ -6,6 +6,7 @@ let sttProcess: ChildProcess | null = null;
 let statusBarItem: vscode.StatusBarItem;
 let outputChannel: vscode.OutputChannel;
 let cmdQueue: Promise<void> = Promise.resolve();
+let textBuffer: string[] = [];
 
 export function activate(context: vscode.ExtensionContext) {
     outputChannel = vscode.window.createOutputChannel('STT');
@@ -83,6 +84,8 @@ function startSTT(context: vscode.ExtensionContext) {
 
     const scriptPath = path.join(context.extensionPath, 'stt.py');
 
+    // Clear buffer on start
+    textBuffer = [];
 
     // Set sttProcess IMMEDIATELY to block re-entry
     const proc = spawn(pythonPath, ['-u', scriptPath], {
@@ -101,16 +104,15 @@ function startSTT(context: vscode.ExtensionContext) {
     proc.stdout?.on('data', (data) => {
         const text = data.toString();
 
-        // Handle injection commands from stt.py
         for (const line of text.split('\n')) {
             if (line.startsWith('STT_TYPE: ')) {
                 const payload = line.slice('STT_TYPE: '.length);
-                const escaped = payload.replace(/'/g, "'\\''");
-                queueCmd(() => focusClaudeAndRun(() => execAsync(`xdotool type --delay 10 '${escaped}'`)));
+                textBuffer.push(payload);
+                updateStatusBar('buffering');
                 continue;
             }
             if (line.trim() === 'STT_ENTER') {
-                queueCmd(() => focusClaudeAndRun(() => execAsync('xdotool key Return')));
+                queueCmd(() => flushBuffer());
                 continue;
             }
         }
@@ -148,6 +150,7 @@ function stopSTT() {
     if (sttProcess) {
         sttProcess.kill('SIGTERM');
         sttProcess = null;
+        textBuffer = [];
         updateStatusBar('off');
     }
 }
@@ -162,17 +165,56 @@ function queueCmd(fn: () => Promise<void>) {
     cmdQueue = cmdQueue.then(fn, fn);
 }
 
-// Focus Claude Code's sidebar input, then run the command
-function focusClaudeAndRun(cmd: () => Promise<void>): Promise<void> {
-    return Promise.resolve(vscode.commands.executeCommand('claude-vscode.focus')).then(cmd, () => {
-        // EDH fallback: find main VS Code window via xdotool
-        return execAsync(
-            `bash -c 'for w in $(xdotool search --class code 2>/dev/null); do xdotool getwindowname "$w" 2>/dev/null | grep -qv "Extension Development Host" && xdotool windowactivate --sync "$w" 2>/dev/null && break; done'`
-        ).then(cmd);
-    });
+// Flush buffered text into Claude Code: focus + xdotool type + Enter
+async function flushBuffer(): Promise<void> {
+    if (textBuffer.length === 0) return;
+
+    const fullText = textBuffer.join('');
+    textBuffer = [];
+
+    // Focus Claude Code: editor tab first, sidebar fallback
+    if (!await focusClaudeEditorTab()) {
+        await vscode.commands.executeCommand('claude-vscode.focus');
+    }
+    await new Promise(r => setTimeout(r, 500));
+
+    // Type text and submit
+    const escaped = fullText.replace(/'/g, "'\\''");
+    await execAsync(`xdotool type --delay 10 '${escaped}'`);
+    await new Promise(r => setTimeout(r, 50));
+    await execAsync('xdotool key Return');
+
+    updateStatusBar('listening');
 }
 
-function updateStatusBar(state: 'off' | 'loading' | 'listening') {
+// Find Claude Code in editor area by viewType and activate it directly
+async function focusClaudeEditorTab(): Promise<boolean> {
+    for (const group of vscode.window.tabGroups.all) {
+        for (let i = 0; i < group.tabs.length; i++) {
+            const tab = group.tabs[i];
+            const viewType = (tab.input as any)?.viewType || '';
+            if (viewType.toLowerCase().includes('claude')) {
+                // Focus the editor group
+                if (group.viewColumn === vscode.ViewColumn.One) {
+                    await vscode.commands.executeCommand('workbench.action.focusFirstEditorGroup');
+                } else if (group.viewColumn === vscode.ViewColumn.Two) {
+                    await vscode.commands.executeCommand('workbench.action.focusSecondEditorGroup');
+                } else if (group.viewColumn === vscode.ViewColumn.Three) {
+                    await vscode.commands.executeCommand('workbench.action.focusThirdEditorGroup');
+                }
+                // Switch to the tab
+                const pos = i + 1;
+                if (pos >= 1 && pos <= 9) {
+                    await vscode.commands.executeCommand(`workbench.action.openEditorAtIndex${pos}`);
+                }
+                return true;
+            }
+        }
+    }
+    return false;
+}
+
+function updateStatusBar(state: 'off' | 'loading' | 'listening' | 'buffering') {
     switch (state) {
         case 'loading':
             statusBarItem.text = '$(sync~spin) STT Loading';
@@ -182,6 +224,12 @@ function updateStatusBar(state: 'off' | 'loading' | 'listening') {
         case 'listening':
             statusBarItem.text = '$(pulse) STT Listening';
             statusBarItem.tooltip = 'Click to stop dictation';
+            statusBarItem.backgroundColor = new vscode.ThemeColor('statusBarItem.warningBackground');
+            break;
+        case 'buffering':
+            const wordCount = textBuffer.join('').split(/\s+/).filter(Boolean).length;
+            statusBarItem.text = `$(pulse) STT [${wordCount}w]`;
+            statusBarItem.tooltip = 'Buffering speech... say "over" to send';
             statusBarItem.backgroundColor = new vscode.ThemeColor('statusBarItem.warningBackground');
             break;
         default:

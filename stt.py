@@ -20,7 +20,7 @@ SAMPLE_RATE = 16000
 CHUNK_DURATION = 512 / 16000  # 32ms chunks (Silero VAD requires exactly 512 samples at 16kHz)
 MIN_SPEECH_DURATION = 0.5  # minimum speech length in seconds
 PRE_BUFFER_DURATION = 0.3  # seconds of audio to keep before VAD triggers speech start
-MIN_SILENCE_MS = 600  # ms of silence required before speech end is triggered
+MIN_SILENCE_MS = 2000  # ms of silence required before speech end is triggered
 
 # Whisper model size: tiny, base, small, medium, large-v3
 MODEL_SIZE = os.environ.get("WHISPER_MODEL", "base")
